@@ -45,5 +45,10 @@ def safe_extract_tar(tar_ref: tarfile.TarFile, output_dir: str) -> None:
         if member.islnk() or member.issym():
             raise ExtractionError(f"Symlink or hardlink not allowed: {member.name}")
 
-        tar_ref.extract(member, output_dir, set_attrs=False)
+        try:
+            # Python 3.12+: 'data' filter additionally rejects devices/fifos
+            # and dangerous metadata (silences the deprecation warning too).
+            tar_ref.extract(member, output_dir, set_attrs=False, filter="data")
+        except TypeError:  # older Python without the filter parameter
+            tar_ref.extract(member, output_dir, set_attrs=False)
     logger.debug(f"Extracted {len(tar_ref.getmembers())} members from tar to {output_dir}")

@@ -1,4 +1,5 @@
 # forge/gui/tab_single.py
+"""Create tab – generate pattern archives or compress files/folders."""
 import os
 import threading
 import tkinter as tk
@@ -7,253 +8,240 @@ from tkinter import ttk, filedialog, messagebox
 from forge.core import generate_zip, CompressionOptions
 from forge.utils import format_size, format_time
 from forge.smart_suggest import suggest_algorithm
-from forge.gui.helpers import handle_drop
+from forge.gui.helpers import post, log_to, handle_drop
 
-def build_tab_single(parent, root, dark_mode, has_dnd, dnd_files):
-    """Build the Single Generate tab."""
+ALGOS = [
+    ("deflate", "DEFLATE (ZIP) – compatible, passwords supported"),
+    ("lzma",    "LZMA (XZ) – best ratio, slower"),
+    ("zstd",    "Zstandard – great balance"),
+    ("lz4",     "LZ4 – fastest"),
+    ("brotli",  "Brotli – best for text"),
+]
+OFFICE_ONLY_DEFLATE = ("pptx", "docx", "xlsx")
+
+
+def build_tab_single(parent, root, has_dnd, dnd_files):
     tab = ttk.Frame(parent)
-    parent.add(tab, text="Single Generate")
+    parent.add(tab, text="Create")
 
-    # Variables
+    # ------------------------------------------------------------------ vars
+    mode_var = tk.StringVar(value="pattern")          # pattern | input
+    input_path_var = tk.StringVar()
     size_var = tk.IntVar(value=60)
     pattern_var = tk.StringVar(value="A")
     output_var = tk.StringVar(value="compression_demo.zip")
-    compress_var = tk.BooleanVar(value=True)
-    password_var = tk.StringVar(value="")
-    legacy_var = tk.BooleanVar(value=False)
     format_var = tk.StringVar(value="zip")
     algo_var = tk.StringVar(value="deflate")
-    input_path_var = tk.StringVar(value="")
-    input_is_folder_var = tk.BooleanVar(value=False)
+    password_var = tk.StringVar()
+    show_pwd_var = tk.BooleanVar(value=False)
+    legacy_var = tk.BooleanVar(value=False)
+    store_var = tk.BooleanVar(value=False)
 
-    row = 0
+    widgets = {}
 
-    # ---- Input section ----
-    ttk.Label(tab, text="Input (drag & drop or browse):").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    input_entry = ttk.Entry(tab, textvariable=input_path_var, width=40)
-    input_entry.grid(row=row, column=1, padx=5, pady=5, sticky="ew")
+    # ---------------------------------------------------------------- actions
+    def _browse_input():
+        chosen = filedialog.askdirectory() if mode_var.get() == "input" and \
+            os.path.isdir(input_path_var.get()) else filedialog.askopenfilename()
+        if chosen:
+            input_path_var.set(chosen)
+            mode_var.set("input")
+            _sync_mode()
 
-    if has_dnd and dnd_files:
-        input_entry.drop_target_register(dnd_files)
-        input_entry.dnd_bind('<<Drop>>', lambda e: handle_drop(e, input_path_var))
+    def _sync_mode():
+        is_input = mode_var.get() == "input"
+        widgets["input_entry"].configure(state="normal" if is_input else "disabled")
+        widgets["size_spin"].configure(state="disabled" if is_input else "normal")
+        widgets["pattern_entry"].configure(state="disabled" if is_input else "normal")
 
-    def browse_input():
-        if input_is_folder_var.get():
-            folder = filedialog.askdirectory()
-            if folder:
-                input_path_var.set(folder)
-        else:
-            file = filedialog.askopenfilename()
-            if file:
-                input_path_var.set(file)
-
-    ttk.Button(tab, text="Browse", command=browse_input).grid(
-        row=row, column=2, padx=5, pady=5
-    )
-    row += 1
-
-    ttk.Checkbutton(tab, text="Input is a Folder", variable=input_is_folder_var).grid(
-        row=row, column=1, padx=5, pady=5, sticky="w"
-    )
-    row += 1
-
-    # ---- Size slider ----
-    ttk.Label(tab, text="Size (MB, if no input):").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Scale(tab, from_=1, to=1000, orient="horizontal", variable=size_var).grid(
-        row=row, column=1, padx=5, pady=5, sticky="ew"
-    )
-    ttk.Label(tab, textvariable=size_var).grid(
-        row=row, column=2, padx=5, pady=5
-    )
-    row += 1
-
-    # ---- Pattern ----
-    ttk.Label(tab, text="Pattern (if no input):").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=pattern_var, width=10).grid(
-        row=row, column=1, padx=5, pady=5, sticky="w"
-    )
-    row += 1
-
-    # ---- Format ----
-    ttk.Label(tab, text="Format:").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    format_combo = ttk.Combobox(
-        tab,
-        textvariable=format_var,
-        values=["zip", "pptx", "docx", "xlsx"],
-        state="readonly"
-    )
-    format_combo.grid(row=row, column=1, padx=5, pady=5, sticky="w")
-    row += 1
-
-    # ---- Algorithm dropdown ----
-    ttk.Label(tab, text="Algorithm:").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    algo_combo = ttk.Combobox(
-        tab,
-        textvariable=algo_var,
-        values=["deflate", "lzma", "zstd", "lz4", "brotli"],
-        state="readonly"
-    )
-    algo_combo.set("deflate")
-    algo_combo.grid(row=row, column=1, padx=5, pady=5, sticky="w")
-    row += 1
-
-    # ---- Smart Suggest button (own row) ----
-    def smart_suggest():
+    def _recommend():
         path = input_path_var.get().strip()
-        if not path:
-            messagebox.showerror("Error", "Please select a file or folder first.")
-            return
-        if not os.path.exists(path):
-            messagebox.showerror("Error", f"Path not found: {path}")
+        if not path or not os.path.exists(path):
+            messagebox.showinfo("Recommend", "Set a valid input path first "
+                                             "(or use pattern mode).")
             return
         try:
             result = suggest_algorithm(path)
-            algo_var.set(result["algorithm"])
-            msg = (
-                f"💡 Suggested: {result['algorithm'].upper()}\n"
-                f"Reason: {result['reason']}\n"
-                f"Expected ratio: {result['expected_ratio']}\n"
-                f"Speed: {result['speed']}"
-            )
-            messagebox.showinfo("Smart Suggest", msg)
         except Exception as e:
-            messagebox.showerror("Smart Suggest Error", str(e))
+            messagebox.showerror("Recommend", str(e))
+            return
+        algo_var.set(result["algorithm"])
+        widgets["algo_tip"].configure(text=result["reason"])
+        log_to(widgets["log"], f"💡 Suggested {result['algorithm'].upper()}: "
+                               f"{result['reason']}")
 
-    ttk.Button(
-        tab,
-        text="🤖 Smart Suggest",
-        command=smart_suggest
-    ).grid(row=row, column=1, padx=5, pady=5, sticky="w")
-    row += 1
+    def _set_busy(busy: bool):
+        post(root, lambda: widgets["generate_btn"].configure(
+            state="disabled" if busy else "normal"))
+        if busy:
+            post(root, lambda: widgets["progress"].configure(value=0))
 
-    # ---- Output ----
-    ttk.Label(tab, text="Output:").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=output_var, width=30).grid(
-        row=row, column=1, padx=5, pady=5, sticky="ew"
-    )
-    ttk.Button(
-        tab,
-        text="Browse",
-        command=lambda: output_var.set(
-            filedialog.asksaveasfilename(defaultextension="." + format_var.get())
-        )
-    ).grid(row=row, column=2, padx=5, pady=5)
-    row += 1
-
-    # ---- Compression toggle ----
-    compress_check = ttk.Checkbutton(
-        tab,
-        text="Use ZIP compression (Store vs DEFLATE)",
-        variable=compress_var
-    )
-    compress_check.grid(row=row, column=0, columnspan=2, padx=5, pady=5, sticky="w")
-    row += 1
-
-    def on_algo_change(event=None):
-        if algo_var.get() in ("lzma", "zstd", "lz4", "brotli"):
-            compress_check.config(state="disabled")
-            compress_var.set(True)
-        else:
-            compress_check.config(state="normal")
-    algo_combo.bind("<<ComboboxSelected>>", on_algo_change)
-    on_algo_change()
-
-    # ---- Password ----
-    ttk.Label(tab, text="Password (ZIP only):").grid(
-        row=row, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=password_var, show="*", width=20).grid(
-        row=row, column=1, padx=5, pady=5, sticky="w"
-    )
-    row += 1
-
-    ttk.Checkbutton(tab, text="Legacy ZipCrypto (Windows native)", variable=legacy_var).grid(
-        row=row, column=0, columnspan=3, padx=5, pady=5, sticky="w"
-    )
-    row += 1
-
-    # ---- Log area ----
-    log_single = tk.Text(tab, height=8, state="disabled", wrap="word")
-    log_single.grid(row=row, column=0, columnspan=3, padx=5, pady=5, sticky="nsew")
-    row += 1
-
-    # ---- Progress bar ----
-    progress_single = ttk.Progressbar(tab, orient="horizontal", length=400, mode="determinate")
-    progress_single.grid(row=row, column=0, columnspan=3, padx=5, pady=5)
-    row += 1
-
-    def log_single_msg(msg: str):
-        log_single.config(state="normal")
-        log_single.insert("end", msg + "\n")
-        log_single.see("end")
-        log_single.config(state="disabled")
-
-    def generate_single_thread():
-        gen_btn.config(state="disabled")
-        progress_single["value"] = 0
-        log_single_msg("Starting generation...")
-        try:
+    def _start():
+        _sync_mode()
+        use_input = mode_var.get() == "input" and input_path_var.get().strip()
+        source = None
+        size_mb = None
+        if use_input:
             source = input_path_var.get().strip()
-            if source and os.path.exists(source):
-                log_single_msg(f"Using input: {source}")
-                size_mb = None
-            else:
-                source = None
-                size_mb = size_var.get()
-                log_single_msg(f"Generating pattern ({size_mb} MB)")
+            if not os.path.exists(source):
+                messagebox.showerror("Create", f"Input not found:\n{source}")
+                return
+        else:
+            size_mb = size_var.get()
+            if size_mb is None or size_mb <= 0:
+                messagebox.showerror("Create", "Size must be a positive number of MB.")
+                return
 
-            def upd(cur: int, total: int):
-                if total:
-                    progress_single["value"] = (cur / total) * 100
-                root.update_idletasks()
+        fmt = format_var.get()
+        algo = algo_var.get()
+        password = password_var.get() or None
+        if password and fmt in OFFICE_ONLY_DEFLATE:
+            messagebox.showerror("Create", "Encryption is only supported for ZIP.")
+            return
 
-            opts = CompressionOptions(
-                output=output_var.get(),
-                extracted_mb=size_mb,
-                pattern=pattern_var.get(),
-                compression=compress_var.get(),
-                password=password_var.get() or None,
-                progress_callback=upd,
-                legacy_crypto=legacy_var.get(),
-                fmt=format_var.get(),
-                algo=algo_var.get(),
-                source=source,
-            )
-            stats = generate_zip(opts)
-            log_single_msg(f"Created: {stats['output']} ({stats['format'].upper()})")
-            log_single_msg(f"Algorithm: {stats['algo'].upper()}")
-            log_single_msg(f"Compressed: {format_size(stats['compressed_bytes'])}")
-            log_single_msg(f"Extracted:  {format_size(stats['extracted_bytes'])}")
-            log_single_msg(f"Ratio: {stats['ratio']:.2f}x")
-            if "time" in stats:
-                log_single_msg(f"Time taken: {format_time(stats['time'])}")
-        except Exception as e:
-            log_single_msg(f"Error: {e}")
-            messagebox.showerror("Generation Error", str(e))
-        finally:
-            gen_btn.config(state="normal")
-            progress_single["value"] = 0
+        def work():
+            _set_busy(True)
+            log_to_later(f"▶ Creating {output_var.get()} …")
+            try:
+                opts = CompressionOptions(
+                    output=output_var.get(),
+                    extracted_mb=size_mb,
+                    pattern=pattern_var.get() or "A",
+                    compression=not store_var.get(),
+                    password=password,
+                    progress_callback=lambda cur, total: post(
+                        root, lambda: widgets["progress"].configure(
+                            value=(cur / total * 100) if total else 0)),
+                    legacy_crypto=legacy_var.get(),
+                    fmt=fmt,
+                    algo=algo,
+                    source=source,
+                )
+                stats = generate_zip(opts)
+                log_to_later(f"✔ Created: {stats['output']} "
+                             f"({stats['format'].upper()} / {stats['algo'].upper()})")
+                log_to_later(f"   {format_size(stats['extracted_bytes'])} → "
+                             f"{format_size(stats['compressed_bytes'])} "
+                             f"(ratio {stats['ratio']:.2f}×, "
+                             f"{format_time(stats.get('time', 0))})")
+                if password:
+                    log_to_later("   Note: " + ("legacy ZipCrypto used."
+                                                if legacy_var.get()
+                                                else "AES-256 encryption used."))
+            except Exception as e:
+                log_to_later(f"✖ Error: {e}")
+                post(root, lambda: messagebox.showerror("Generation error", str(e)))
+            finally:
+                _set_busy(False)
+                post(root, lambda: widgets["progress"].configure(value=0))
 
-    gen_btn = ttk.Button(
-        tab,
-        text="Generate",
-        command=lambda: threading.Thread(target=generate_single_thread, daemon=True).start()
-    )
-    gen_btn.grid(row=row, column=0, columnspan=3, pady=10)
+        threading.Thread(target=work, daemon=True).start()
 
-    tab.grid_columnconfigure(1, weight=1)
-    tab.grid_rowconfigure(row-2, weight=1)
+    def log_to_later(msg):
+        post(root, lambda: log_to(widgets["log"], msg))
 
+    # ------------------------------------------------------------------ layout
+    def _card(title):
+        card = ttk.Labelframe(tab, text=title, style="Card.TLabelframe")
+        card.pack(fill="x", padx=2, pady=(0, 8))
+        card.columnconfigure(1, weight=1)
+        return card
+
+    # --- source
+    src = _card("Source")
+    mode_row = ttk.Frame(src, style="Card.TFrame")
+    mode_row.grid(row=0, column=0, columnspan=3, sticky="w", padx=8, pady=(8, 2))
+    ttk.Radiobutton(mode_row, text="Generate test data from pattern",
+                    variable=mode_var, value="pattern",
+                    style="Card.TRadiobutton", command=_sync_mode
+                    ).pack(side="left", padx=(0, 16))
+    ttk.Radiobutton(mode_row, text="Compress an existing file or folder",
+                    variable=mode_var, value="input",
+                    style="Card.TRadiobutton", command=_sync_mode
+                    ).pack(side="left")
+
+    ttk.Label(src, text="Input path", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=8, pady=4)
+    widgets["input_entry"] = ttk.Entry(src, textvariable=input_path_var)
+    widgets["input_entry"].grid(row=1, column=1, sticky="ew", padx=4, pady=4)
+    ttk.Button(src, text="Browse…", command=_browse_input).grid(
+        row=1, column=2, padx=8, pady=4)
+    if has_dnd and dnd_files:
+        widgets["input_entry"].drop_target_register(dnd_files)
+        widgets["input_entry"].dnd_bind(
+            "<<Drop>>", lambda e: (handle_drop(e, input_path_var),
+                                   mode_var.set("input"), _sync_mode()))
+
+    ttk.Label(src, text="Size (MB)", style="Card.TLabel").grid(
+        row=2, column=0, sticky="w", padx=8, pady=4)
+    size_row = ttk.Frame(src, style="Card.TFrame")
+    size_row.grid(row=2, column=1, sticky="ew", padx=4, pady=4)
+    widgets["size_spin"] = ttk.Spinbox(size_row, from_=1, to=102400,
+                                       textvariable=size_var, width=10)
+    widgets["size_spin"].pack(side="left")
+    ttk.Label(size_row, text="Pattern", style="Card.TLabel").pack(
+        side="left", padx=(28, 6))
+    widgets["pattern_entry"] = ttk.Entry(size_row, textvariable=pattern_var, width=12)
+    widgets["pattern_entry"].pack(side="left")
+
+    # --- output
+    out = _card("Output")
+    ttk.Label(out, text="File name", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=8, pady=4)
+    ttk.Entry(out, textvariable=output_var).grid(
+        row=0, column=1, columnspan=2, sticky="ew", padx=4, pady=4)
+
+    ttk.Label(out, text="Format", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=8, pady=4)
+    ttk.Combobox(out, textvariable=format_var, state="readonly",
+                 values=["zip", "pptx", "docx", "xlsx"], width=8).grid(
+        row=1, column=1, sticky="w", padx=4, pady=4)
+    ttk.Label(out, text="(Office formats use DEFLATE)", style="Card.TLabel").grid(
+        row=1, column=1, sticky="w", padx=(90, 0), pady=4)
+
+    ttk.Label(out, text="Algorithm", style="Card.TLabel").grid(
+        row=2, column=0, sticky="w", padx=8, pady=4)
+    algo_box = ttk.Combobox(out, textvariable=algo_var, state="readonly",
+                            values=[a for a, _ in ALGOS], width=10)
+    algo_box.grid(row=2, column=1, sticky="w", padx=4, pady=4)
+    widgets["algo_tip"] = ttk.Label(out, text=ALGOS[0][1], style="Card.TLabel")
+    widgets["algo_tip"].grid(row=2, column=1, sticky="w", padx=(90, 0), pady=4)
+    algo_box.bind("<<ComboboxSelected>>",
+                  lambda e: widgets["algo_tip"].configure(
+                      text=dict(ALGOS)[algo_var.get()]))
+    ttk.Button(out, text="✨ Recommend", command=_recommend).grid(
+        row=2, column=2, padx=8, pady=4)
+
+    # --- security
+    sec = _card("Security & options")
+    ttk.Label(sec, text="Password", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=8, pady=4)
+    pwd_entry = ttk.Entry(sec, textvariable=password_var, show="*", width=24)
+    pwd_entry.grid(row=0, column=1, sticky="w", padx=4, pady=4)
+    ttk.Checkbutton(sec, text="Show", variable=show_pwd_var,
+                    style="Card.TCheckbutton",
+                    command=lambda: pwd_entry.configure(
+                        show="" if show_pwd_var.get() else "*")).grid(
+        row=0, column=1, sticky="e", padx=8)
+    ttk.Checkbutton(sec, text="Legacy ZipCrypto instead of AES-256 "
+                              "(weak, Windows-native)",
+                    variable=legacy_var, style="Card.TCheckbutton").grid(
+        row=1, column=0, columnspan=3, sticky="w", padx=8, pady=2)
+    ttk.Checkbutton(sec, text="Store without compression (ZIP only)",
+                    variable=store_var, style="Card.TCheckbutton").grid(
+        row=2, column=0, columnspan=3, sticky="w", padx=8, pady=(2, 8))
+
+    # --- action row
+    action = ttk.Frame(tab)
+    action.pack(fill="x", pady=(2, 6))
+    widgets["generate_btn"] = ttk.Button(action, text="Create archive",
+                                         style="Accent.TButton", command=_start)
+    widgets["generate_btn"].pack(side="left")
+    widgets["progress"] = ttk.Progressbar(action, mode="determinate")
+    widgets["progress"].pack(side="left", padx=12, fill="x", expand=True)
+
+    widgets["log"] = tk.Text(tab, height=8, state="disabled", wrap="word")
+    widgets["log"].pack(fill="both", expand=True, pady=(0, 2))
+
+    _sync_mode()
     return tab

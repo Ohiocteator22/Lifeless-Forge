@@ -1,14 +1,16 @@
 # forge/gui/launcher.py
+"""Main window for the Lifeless-Forge GUI."""
 import sys
 import os
 import tkinter as tk
 from tkinter import ttk
 
 from forge.config import load_config, save_config, detect_system_theme
-from forge.gui.theme import get_colors, apply_custom_colors
+from forge.gui.theme import get_colors, apply_theme
 from forge.gui.tab_single import build_tab_single
 from forge.gui.tab_batch import build_tab_batch
 from forge.gui.tab_extract import build_tab_extract
+from forge.gui.helpers import center_window
 
 try:
     import sv_ttk
@@ -24,28 +26,27 @@ except ImportError:
     DND_FILES = None
     TkinterDnD = None
 
+APP_TITLE = "Lifeless-Forge"
+APP_SUBTITLE = "Compression toolkit – generate, compress & extract"
 
-def launch_gui():
-    """Launch the Tkinter GUI."""
+
+def _launch_gui():
+    """Build and run the main window. (Import lazily via forge.__main__.)"""
     config = load_config()
-    dark_mode_pref = config.get("dark_mode", None)
-    if dark_mode_pref is None:
-        dark_mode = detect_system_theme()
-        if dark_mode is None:
-            dark_mode = False
+    dark_pref = config.get("dark_mode", None)
+    if dark_pref is None:
+        dark_mode = bool(detect_system_theme())  # None -> False (light)
     else:
-        dark_mode = dark_mode_pref
+        dark_mode = bool(dark_pref)
 
     if HAS_DND:
         root = TkinterDnD.Tk()
     else:
         root = tk.Tk()
+    root.title(APP_TITLE)
+    root.geometry("860x680")
+    root.minsize(760, 600)
 
-    root.title("Lifeless-Forge – Compression Tool")
-    root.geometry("760x720")
-    root.resizable(False, False)
-
-    # Set icon
     try:
         icon_path = resource_path("app_icon.ico")
         root.iconbitmap(icon_path)
@@ -53,63 +54,58 @@ def launch_gui():
     except Exception:
         pass
 
-    # Menu bar
-    menubar = tk.Menu(root)
-    view_menu = tk.Menu(menubar, tearoff=0)
-    dark_mode_var = tk.BooleanVar(value=dark_mode)
-    view_menu.add_checkbutton(
-        label="Dark Mode",
-        variable=dark_mode_var,
-        command=lambda: toggle_dark_mode()
-    )
-    menubar.add_cascade(label="View", menu=view_menu)
-    root.config(menu=menubar)
+    # ------------------------------------------------------------------ header
+    header = ttk.Frame(root)
+    header.pack(fill="x", padx=14, pady=(12, 6))
 
-    # Apply Sun Valley theme
-    if HAS_SV_TTK:
-        if dark_mode:
-            sv_ttk.set_theme("dark")
-        else:
-            sv_ttk.set_theme("light")
-    else:
-        style = ttk.Style()
-        style.theme_use('clam')
+    title_box = ttk.Frame(header)
+    title_box.pack(side="left")
+    ttk.Label(title_box, text=f"⚙ {APP_TITLE}",
+              font=("TkDefaultFont", 15, "bold")).pack(anchor="w")
+    ttk.Label(title_box, text=APP_SUBTITLE,
+              style="Muted.TLabel").pack(anchor="w")
 
-    colors = get_colors(dark_mode)
-    root.configure(bg=colors["bg"])
-    apply_custom_colors(root, colors)
+    theme_btn = ttk.Button(header, text="🌙 Dark" if not dark_mode else "☀ Light")
 
-    def toggle_dark_mode():
+    def set_mode(dark: bool):
         nonlocal dark_mode
-        dark_mode = not dark_mode
-        dark_mode_var.set(dark_mode)
-
+        dark_mode = dark
         if HAS_SV_TTK:
-            if dark_mode:
-                sv_ttk.set_theme("dark")
-            else:
-                sv_ttk.set_theme("light")
+            sv_ttk.set_theme("dark" if dark else "light")
         else:
-            style = ttk.Style()
-            style.theme_use('clam')
+            try:
+                ttk.Style().theme_use("clam")
+            except tk.TclError:
+                pass
+        apply_theme(root, dark)
+        theme_btn.configure(text="🌙 Dark" if not dark else "☀ Light")
 
-        colors = get_colors(dark_mode)
-        root.configure(bg=colors["bg"])
-        apply_custom_colors(root, colors)
-
+    def toggle():
+        set_mode(not dark_mode)
         config["dark_mode"] = dark_mode
         save_config(config)
 
-    # Notebook
+    theme_btn.configure(command=toggle)
+    theme_btn.pack(side="right")
+
+    # ------------------------------------------------------------------ tabs
     nb = ttk.Notebook(root)
-    nb.pack(fill="both", expand=True, padx=5, pady=5)
+    nb.pack(fill="both", expand=True, padx=14, pady=(0, 8))
 
-    # Build tabs – pass DND_FILES constant
-    build_tab_single(nb, root, dark_mode, HAS_DND, DND_FILES)
-    build_tab_batch(nb, root, dark_mode, HAS_DND, DND_FILES)
-    build_tab_extract(nb, root, dark_mode, HAS_DND, DND_FILES)
+    set_mode(dark_mode)  # style before children are built
 
-    apply_custom_colors(root, get_colors(dark_mode))
+    build_tab_single(nb, root, HAS_DND, DND_FILES)
+    build_tab_batch(nb, root, HAS_DND, DND_FILES)
+    build_tab_extract(nb, root, HAS_DND, DND_FILES)
+
+    # ------------------------------------------------------------------ status bar
+    status = ttk.Frame(root)
+    status.pack(fill="x", padx=14, pady=(0, 8))
+    ttk.Label(status, style="Muted.TLabel",
+              text="Tip: drag & drop files onto the input fields · "
+                   "v1.2.0").pack(side="left")
+
+    center_window(root)
     root.mainloop()
 
 
@@ -119,3 +115,8 @@ def resource_path(relative_path: str) -> str:
     except AttributeError:
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
+
+
+# Public API: forge.gui.launch_gui (kept for backwards compatibility) and
+# _launch_gui (used by forge.__main__ so tkinter is imported only when needed).
+launch_gui = _launch_gui

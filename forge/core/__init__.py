@@ -8,6 +8,8 @@ from .extraction import extract_archive
 from .batch import generate_batch
 from .info import cli_info
 from .base import CompressionOptions, get_total_size, CHUNK_SIZE, MAX_SIZE_MB
+from .safe_extract import safe_extract_zip, safe_extract_tar
+from .algorithms.deflate import HAS_PYZIPPER
 from forge.utils import format_size, format_time
 
 
@@ -36,4 +38,7 @@ __all__ = [
     "CHUNK_SIZE",
     "MAX_SIZE_MB",
     "print_stats",
+    "safe_extract_zip",
+    "safe_extract_tar",
+    "HAS_PYZIPPER",
 ]

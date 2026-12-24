@@ -28,22 +28,7 @@ encryption = ["pyzipper>=0.3.6"]
 zstd = ["zstandard>=0.22.0"]
 gui = ["sv-ttk>=2.6.0", "tkinterdnd2>=0.3.0"]
 progress = ["tqdm>=4.66.0"]
-all = [
-    "pyzipper>=0.3.6",
-    "zstandard>=0.22.0",
-    "sv-ttk>=2.6.0",
-    "tkinterdnd2>=0.3.0",
-    "tqdm>=4.66.0",
-]
 lz4 = ["lz4>=4.3.2"]
-all = [
-    "pyzipper>=0.3.6",
-    "zstandard>=0.22.0",
-    "lz4>=4.3.2",
-    "sv-ttk>=2.6.0",
-    "tkinterdnd2>=0.3.0",
-    "tqdm>=4.66.0",
-]
 brotli = ["brotli>=1.1.0"]
 all = [
     "pyzipper>=0.3.6",

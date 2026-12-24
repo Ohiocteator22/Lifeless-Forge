@@ -2,6 +2,7 @@
 from typing import List, Dict, Any, Optional, Callable
 from forge.core.compression import generate_zip
 from forge.core.base import CompressionOptions
+from forge.exceptions import ForgeError
 from forge.utils import parse_size_string
 
 def generate_batch(tasks: List[Dict[str, Any]], progress_callback: Optional[Callable[[int, int, str], None]] = None) -> List[Dict[str, Any]]:
@@ -37,6 +38,9 @@ def generate_batch(tasks: List[Dict[str, Any]], progress_callback: Optional[Call
             algo=params.get("algo", "deflate"),
             source=params.get("source"),
         )
-        stats = generate_zip(opts)
+        try:
+            stats = generate_zip(opts)
+        except ForgeError as e:
+            raise ForgeError(f"Task {idx + 1} ({params['output']}): {e}") from e
         results.append(stats)
     return results

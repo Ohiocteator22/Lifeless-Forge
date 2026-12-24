@@ -27,11 +27,11 @@ def run_benchmark(size_mb: int = 10, pattern: str = "A", json_output: bool = Fal
 
     results = []
     algorithms = ["deflate", "lzma", "zstd", "lz4", "brotli"]
-    formats = ["zip", "xz", "zst"]  # mapping for output extension
 
     for algo in algorithms:
         # Determine output extension based on algo
-        ext = {"deflate": ".zip", "lzma": ".xz", "zstd": ".zst"}[algo]
+        ext = {"deflate": ".zip", "lzma": ".xz", "zstd": ".zst",
+               "lz4": ".lz4", "brotli": ".br"}[algo]
         output = tempfile.NamedTemporaryFile(suffix=ext, delete=False).name
 
         # Compression
@@ -82,12 +82,13 @@ def run_benchmark(size_mb: int = 10, pattern: str = "A", json_output: bool = Fal
         }
         results.append(result)
 
-        # Cleanup
+        # Cleanup (keep temp_name: it is the shared input for all algorithms)
         os.unlink(output)
-        os.unlink(temp_name)
         if os.path.exists(extract_dir):
             import shutil
             shutil.rmtree(extract_dir)
+
+    os.unlink(temp_name)
 
     if json_output:
         return json.dumps(results, indent=2)

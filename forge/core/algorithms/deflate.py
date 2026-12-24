@@ -18,6 +18,31 @@ try:
 except ImportError:
     HAS_PYZIPPER = False
 
+
+def _open_encrypted_zip(output, mode, legacy_crypto):
+    """Open an encrypted ZIP for writing.
+
+    Returns (zipfile_obj, is_legacy).  AES-256 uses pyzipper.WZ_AES;
+    legacy ZipCrypto uses forge's own PKWARE encrypter (pyzipper cannot
+    write ZipCrypto – there is no WZ_ZIP constant).
+    """
+    from forge.core.algorithms.zipcrypto import ZipCryptoZipFile, ZIPCRYPTO
+    if legacy_crypto:
+        return ZipCryptoZipFile(output, "w", compression=mode, encryption=ZIPCRYPTO), True
+    return pyzipper.AESZipFile(output, "w", compression=mode, encryption=pyzipper.WZ_AES), False
+
+
+def _write_entries(z, entries, legacy_crypto):
+    """Write [(full_path, arcname)] entries, honoring the encryption mode."""
+    if legacy_crypto:
+        from forge.core.algorithms.zipcrypto import write_zipcrypto_entry
+        for full_path, arcname in entries:
+            write_zipcrypto_entry(z, full_path, arcname, z.compression)
+    else:
+        for full_path, arcname in entries:
+            z.write(full_path, arcname=arcname)
+
+
 def compress_deflate(options: CompressionOptions, temp_name: str, source: str, target_bytes: int) -> Dict[str, Any]:
     """Compress using DEFLATE (ZIP) – also handles Office formats."""
     if options.fmt in ("pptx", "docx", "xlsx"):
@@ -40,68 +65,50 @@ def compress_deflate(options: CompressionOptions, temp_name: str, source: str, t
             else:
                 shutil.move(temp_name, dummy_full)
 
+            mode = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
+            entries = []
+            for root, _, files in os.walk(tmpdir):
+                for file in files:
+                    full_path = os.path.join(root, file)
+                    entries.append((full_path, os.path.relpath(full_path, tmpdir)))
+
             if options.password is not None:
                 if not HAS_PYZIPPER:
                     raise ConfigurationError("pyzipper required for encryption")
-                encrypt_method = pyzipper.WZ_AES if not options.legacy_crypto else pyzipper.WZ_ZIP
-                mode = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with pyzipper.AESZipFile(options.output, "w", compression=mode, encryption=encrypt_method) as z:
+                z, legacy = _open_encrypted_zip(options.output, mode, options.legacy_crypto)
+                with z:
                     z.setpassword(options.password.encode())
-                    for root, _, files in os.walk(tmpdir):
-                        for file in files:
-                            full_path = os.path.join(root, file)
-                            arcname = os.path.relpath(full_path, tmpdir)
-                            z.write(full_path, arcname=arcname)
+                    _write_entries(z, entries, legacy)
             else:
-                compress_type = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with zipfile.ZipFile(options.output, "w", compression=compress_type) as z:
-                    for root, _, files in os.walk(tmpdir):
-                        for file in files:
-                            full_path = os.path.join(root, file)
-                            arcname = os.path.relpath(full_path, tmpdir)
-                            z.write(full_path, arcname=arcname)
+                with zipfile.ZipFile(options.output, "w", compression=mode) as z:
+                    _write_entries(z, entries, False)
     else:
         # Plain ZIP
         if source is not None:
-            if options.password is not None:
-                if not HAS_PYZIPPER:
-                    raise ConfigurationError("pyzipper required for encryption")
-                encrypt_method = pyzipper.WZ_AES if not options.legacy_crypto else pyzipper.WZ_ZIP
-                mode = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with pyzipper.AESZipFile(options.output, "w", compression=mode, encryption=encrypt_method) as z:
-                    z.setpassword(options.password.encode())
-                    if os.path.isfile(source):
-                        z.write(source, arcname=os.path.basename(source))
-                    else:
-                        for root, _, files in os.walk(source):
-                            for file in files:
-                                full_path = os.path.join(root, file)
-                                arcname = os.path.relpath(full_path, os.path.dirname(source))
-                                z.write(full_path, arcname=arcname)
+            if os.path.isfile(source):
+                entries = [(source, os.path.basename(source))]
             else:
-                compress_type = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with zipfile.ZipFile(options.output, "w", compression=compress_type) as z:
-                    if os.path.isfile(source):
-                        z.write(source, arcname=os.path.basename(source))
-                    else:
-                        for root, _, files in os.walk(source):
-                            for file in files:
-                                full_path = os.path.join(root, file)
-                                arcname = os.path.relpath(full_path, os.path.dirname(source))
-                                z.write(full_path, arcname=arcname)
+                base_dir = os.path.dirname(source)
+                entries = []
+                for root, _, files in os.walk(source):
+                    for file in files:
+                        full_path = os.path.join(root, file)
+                        entries.append((full_path, os.path.relpath(full_path, base_dir)))
         else:
-            if options.password is not None:
-                if not HAS_PYZIPPER:
-                    raise ConfigurationError("pyzipper required for encryption")
-                encrypt_method = pyzipper.WZ_AES if not options.legacy_crypto else pyzipper.WZ_ZIP
-                mode = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with pyzipper.AESZipFile(options.output, "w", compression=mode, encryption=encrypt_method) as z:
-                    z.setpassword(options.password.encode())
-                    z.write(temp_name, arcname="compression_test_data.bin")
-            else:
-                compress_type = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
-                with zipfile.ZipFile(options.output, "w", compression=compress_type) as z:
-                    z.write(temp_name, arcname="compression_test_data.bin")
+            entries = [(temp_name, "compression_test_data.bin")]
+
+        mode = zipfile.ZIP_DEFLATED if options.compression else zipfile.ZIP_STORED
+        if options.password is not None:
+            if not HAS_PYZIPPER:
+                raise ConfigurationError("pyzipper required for encryption")
+            z, legacy = _open_encrypted_zip(options.output, mode, options.legacy_crypto)
+            with z:
+                z.setpassword(options.password.encode())
+                _write_entries(z, entries, legacy)
+        else:
+            with zipfile.ZipFile(options.output, "w", compression=mode) as z:
+                _write_entries(z, entries, False)
+        if source is None:
             os.remove(temp_name)
 
     compressed_size = os.path.getsize(options.output)
@@ -109,16 +116,13 @@ def compress_deflate(options: CompressionOptions, temp_name: str, source: str, t
 
 def decompress_deflate(archive: str, password: str, output_dir: str) -> None:
     from forge.core.safe_extract import safe_extract_zip
-    try:
-        if HAS_PYZIPPER:
-            with pyzipper.AESZipFile(archive, 'r') as z:
-                if password:
-                    z.setpassword(password.encode())
-                safe_extract_zip(z, output_dir)
-        else:
-            with zipfile.ZipFile(archive, 'r') as z:
-                if password:
-                    z.setpassword(password.encode())
-                safe_extract_zip(z, output_dir)
-    except Exception as e:
-        raise
+    if HAS_PYZIPPER:
+        with pyzipper.AESZipFile(archive, 'r') as z:
+            if password:
+                z.setpassword(password.encode())
+            safe_extract_zip(z, output_dir)
+    else:
+        with zipfile.ZipFile(archive, 'r') as z:
+            if password:
+                z.setpassword(password.encode())
+            safe_extract_zip(z, output_dir)

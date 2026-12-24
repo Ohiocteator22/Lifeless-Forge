@@ -8,10 +8,15 @@ def cli_info(args) -> None:
         print(f"File not found: {args.zipfile}")
         return
     fname = args.zipfile.lower()
-    if fname.endswith(('.xz', '.lzma', '.zst', '.zstd', '.tar.xz', '.txz', '.tar.zst', '.tzst')):
+    if fname.endswith(('.xz', '.lzma', '.zst', '.zstd', '.tar.xz', '.txz', '.tar.zst', '.tzst',
+                       '.lz4', '.tar.lz4', '.br', '.tar.br')):
         size = os.path.getsize(args.zipfile)
+        algo = ("LZMA/XZ" if '.xz' in fname or '.lzma' in fname
+                else "Zstandard" if '.zst' in fname or '.zstd' in fname
+                else "LZ4" if '.lz4' in fname
+                else "Brotli")
         print(f"Archive: {args.zipfile}")
-        print("Type:", "LZMA/XZ" if '.xz' in fname else "Zstandard")
+        print("Type:", algo)
         print(f"Compressed size: {format_size(size)}")
         print("(Detailed info not available)")
         return

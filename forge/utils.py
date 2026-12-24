@@ -23,7 +23,10 @@ def parse_size_string(s: str) -> int:
     val = float(match.group(1))
     unit = match.group(2) or "M"
     multipliers = {"K": 1/1024, "M": 1, "G": 1024, "T": 1024*1024}
-    return int(val * multipliers.get(unit, 1))
+    size_mb = val * multipliers.get(unit, 1)
+    # Keep exact integers as int; sub-MB sizes keep fractional precision
+    # (e.g. "500K" -> 0.49 MB) so they are not floored to 0.
+    return int(size_mb) if size_mb == int(size_mb) else size_mb
 
 def get_progress_printer(enable: bool = False, total: Optional[int] = None, label: str = "Writing") -> Callable[[int, int], None]:
     """
@@ -74,7 +77,7 @@ def normalize_format(fmt: str) -> str:
 def normalize_algorithm(algo: str) -> str:
     """Normalize algorithm string to lowercase; raise if unknown."""
     algo = algo.lower().strip()
-    valid = {"deflate", "lzma", "zstd"}
+    valid = {"deflate", "lzma", "zstd", "lz4", "brotli"}
     if algo not in valid:
-        raise ValueError(f"Unknown algorithm: {algo}. Allowed: {', '.join(valid)}")
+        raise ValueError(f"Unknown algorithm: {algo}. Allowed: {', '.join(sorted(valid))}")
     return algo

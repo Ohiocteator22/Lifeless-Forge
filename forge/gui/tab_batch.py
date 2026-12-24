@@ -1,257 +1,204 @@
 # forge/gui/tab_batch.py
+"""Batch tab – generate many archives from a size series or JSON config."""
+import json
 import os
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from forge.core import generate_batch, CompressionOptions
-from forge.utils import format_size, format_time, parse_size_string
-from forge.smart_suggest import suggest_algorithm
-from forge.gui.helpers import handle_drop
+from forge.core import generate_batch
+from forge.utils import format_size, format_time
+from forge.gui.helpers import post, log_to, handle_drop
 
-def build_tab_batch(parent, root, dark_mode, has_dnd, dnd_files):
+ALGOS = ["deflate", "lzma", "zstd", "lz4", "brotli"]
+
+
+def build_tab_batch(parent, root, has_dnd, dnd_files):
     tab = ttk.Frame(parent)
-    parent.add(tab, text="Batch Generate")
+    parent.add(tab, text="Batch")
 
-    # Variables
-    batch_sizes_var = tk.StringVar(value="10, 50, 100, 500")
-    batch_pattern_var = tk.StringVar(value="A")
-    batch_format_var = tk.StringVar(value="zip")
-    batch_algo_var = tk.StringVar(value="deflate")
-    batch_output_pattern_var = tk.StringVar(value="batch_{size}.zip")
-    batch_compress_var = tk.BooleanVar(value=True)
-    batch_password_var = tk.StringVar(value="")
-    batch_legacy_var = tk.BooleanVar(value=False)
-    batch_input_path_var = tk.StringVar(value="")
-    batch_input_is_folder_var = tk.BooleanVar(value=False)
+    # ------------------------------------------------------------------ vars
+    mode_var = tk.StringVar(value="series")            # series | config
+    series_var = tk.StringVar(value="10, 50, 100")
+    config_path_var = tk.StringVar()
+    output_pattern_var = tk.StringVar(value="batch_{size}.zip")
+    input_path_var = tk.StringVar()
+    pattern_var = tk.StringVar(value="A")
+    format_var = tk.StringVar(value="zip")
+    algo_var = tk.StringVar(value="deflate")
+    password_var = tk.StringVar()
 
-    br = 0
+    widgets = {}
 
-    # ---- Input ----
-    ttk.Label(tab, text="Input (drag & drop or browse, optional):").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    batch_input_entry = ttk.Entry(tab, textvariable=batch_input_path_var, width=40)
-    batch_input_entry.grid(row=br, column=1, padx=5, pady=5, sticky="ew")
+    # ---------------------------------------------------------------- actions
+    def _browse_config():
+        chosen = filedialog.askopenfilename(
+            filetypes=[("JSON config", "*.json"), ("All files", "*.*")])
+        if chosen:
+            config_path_var.set(chosen)
 
-    if has_dnd and dnd_files:
-        batch_input_entry.drop_target_register(dnd_files)
-        batch_input_entry.dnd_bind('<<Drop>>', lambda e: handle_drop(e, batch_input_path_var))
+    def _browse_input():
+        chosen = filedialog.askopenfilename()
+        if chosen:
+            input_path_var.set(chosen)
 
-    def batch_browse_input():
-        if batch_input_is_folder_var.get():
-            folder = filedialog.askdirectory()
-            if folder:
-                batch_input_path_var.set(folder)
+    def _sync_mode():
+        use_series = mode_var.get() == "series"
+        widgets["series_entry"].configure(state="normal" if use_series else "disabled")
+        widgets["config_entry"].configure(state="disabled" if use_series else "normal")
+        widgets["config_btn"].configure(state="disabled" if use_series else "normal")
+
+    def _build_tasks():
+        tasks = []
+        if mode_var.get() == "config":
+            path = config_path_var.get().strip()
+            if not path or not os.path.exists(path):
+                raise ValueError(f"Batch config not found:\n{path}")
+            with open(path, "r") as f:
+                data = json.load(f)
+            tasks = data if isinstance(data, list) else [data]
         else:
-            file = filedialog.askopenfilename()
-            if file:
-                batch_input_path_var.set(file)
-
-    ttk.Button(tab, text="Browse", command=batch_browse_input).grid(
-        row=br, column=2, padx=5, pady=5
-    )
-    br += 1
-
-    ttk.Checkbutton(tab, text="Input is a Folder", variable=batch_input_is_folder_var).grid(
-        row=br, column=1, padx=5, pady=5, sticky="w"
-    )
-    br += 1
-
-    # ---- Sizes ----
-    ttk.Label(tab, text="Sizes (comma-separated, ignored if input set):").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=batch_sizes_var, width=30).grid(
-        row=br, column=1, padx=5, pady=5, sticky="ew"
-    )
-    br += 1
-
-    # ---- Pattern ----
-    ttk.Label(tab, text="Pattern (if no input):").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=batch_pattern_var, width=10).grid(
-        row=br, column=1, padx=5, pady=5, sticky="w"
-    )
-    br += 1
-
-    # ---- Format ----
-    ttk.Label(tab, text="Format:").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Combobox(
-        tab,
-        textvariable=batch_format_var,
-        values=["zip", "pptx", "docx", "xlsx"],
-        state="readonly"
-    ).grid(row=br, column=1, padx=5, pady=5, sticky="w")
-    br += 1
-
-    # ---- Algorithm dropdown ----
-    ttk.Label(tab, text="Algorithm:").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    batch_algo_combo = ttk.Combobox(
-        tab,
-        textvariable=batch_algo_var,
-        values=["deflate", "lzma", "zstd", "lz4", "brotli"],
-        state="readonly"
-    )
-    batch_algo_combo.set("deflate")
-    batch_algo_combo.grid(row=br, column=1, padx=5, pady=5, sticky="w")
-    br += 1
-
-    # ---- Smart Suggest button ----
-    def smart_suggest_batch():
-        path = batch_input_path_var.get().strip()
-        if not path:
-            messagebox.showerror("Error", "Please select a file or folder first.")
-            return
-        if not os.path.exists(path):
-            messagebox.showerror("Error", f"Path not found: {path}")
-            return
-        try:
-            result = suggest_algorithm(path)
-            batch_algo_var.set(result["algorithm"])
-            msg = (
-                f"💡 Suggested: {result['algorithm'].upper()}\n"
-                f"Reason: {result['reason']}\n"
-                f"Expected ratio: {result['expected_ratio']}\n"
-                f"Speed: {result['speed']}"
-            )
-            messagebox.showinfo("Smart Suggest", msg)
-        except Exception as e:
-            messagebox.showerror("Smart Suggest Error", str(e))
-
-    ttk.Button(
-        tab,
-        text="🤖 Smart Suggest",
-        command=smart_suggest_batch
-    ).grid(row=br, column=1, padx=5, pady=5, sticky="w")
-    br += 1
-
-    # ---- Output pattern ----
-    ttk.Label(tab, text="Output pattern:").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=batch_output_pattern_var, width=30).grid(
-        row=br, column=1, padx=5, pady=5, sticky="ew"
-    )
-    br += 1
-
-    # ---- Compression toggle ----
-    batch_compress_check = ttk.Checkbutton(
-        tab,
-        text="Use ZIP compression (Store vs DEFLATE)",
-        variable=batch_compress_var
-    )
-    batch_compress_check.grid(row=br, column=0, columnspan=2, padx=5, pady=5, sticky="w")
-    br += 1
-
-    def on_batch_algo_change(event=None):
-        if batch_algo_var.get() in ("lzma", "zstd", "lz4", "brotli"):
-            batch_compress_check.config(state="disabled")
-            batch_compress_var.set(True)
-        else:
-            batch_compress_check.config(state="normal")
-    batch_algo_combo.bind("<<ComboboxSelected>>", on_batch_algo_change)
-    on_batch_algo_change()
-
-    # ---- Password ----
-    ttk.Label(tab, text="Password (ZIP only):").grid(
-        row=br, column=0, padx=5, pady=5, sticky="w"
-    )
-    ttk.Entry(tab, textvariable=batch_password_var, show="*", width=20).grid(
-        row=br, column=1, padx=5, pady=5, sticky="w"
-    )
-    br += 1
-
-    ttk.Checkbutton(tab, text="Legacy ZipCrypto", variable=batch_legacy_var).grid(
-        row=br, column=0, columnspan=2, padx=5, pady=5, sticky="w"
-    )
-    br += 1
-
-    # ---- Log area ----
-    batch_log = tk.Text(tab, height=8, state="disabled", wrap="word")
-    batch_log.grid(row=br, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
-    br += 1
-
-    # ---- Progress bar ----
-    batch_progress_bar = ttk.Progressbar(tab, orient="horizontal", length=400, mode="determinate")
-    batch_progress_bar.grid(row=br, column=0, columnspan=2, padx=5, pady=5)
-    br += 1
-
-    def log_batch_msg(msg: str):
-        batch_log.config(state="normal")
-        batch_log.insert("end", msg + "\n")
-        batch_log.see("end")
-        batch_log.config(state="disabled")
-
-    def generate_batch_thread():
-        batch_btn.config(state="disabled")
-        batch_progress_bar["value"] = 0
-        log_batch_msg("Starting batch generation...")
-        try:
-            size_strs = [s.strip() for s in batch_sizes_var.get().split(',') if s.strip()]
-            tasks = []
-            fmt = batch_format_var.get()
-            algo = batch_algo_var.get()
-            source = batch_input_path_var.get().strip()
-            if source and not os.path.exists(source):
-                raise ValueError(f"Input source not found: {source}")
-            for s in size_strs:
+            sizes = [s.strip() for s in series_var.get().split(",") if s.strip()]
+            if not sizes:
+                raise ValueError("Enter at least one size, e.g. '10, 50, 1GB'.")
+            from forge.utils import parse_size_string
+            for s in sizes:
                 size_mb = parse_size_string(s)
-                out_name = batch_output_pattern_var.get().replace("{size}", s).replace("{size_mb}", str(size_mb))
-                task = {
-                    "size": size_mb,
-                    "output": out_name,
-                    "pattern": batch_pattern_var.get(),
-                    "compression": batch_compress_var.get(),
-                    "password": batch_password_var.get() or None,
-                    "legacy": batch_legacy_var.get(),
-                    "format": fmt,
-                    "algo": algo,
-                }
-                if source:
-                    task["source"] = source
+                name = output_pattern_var.get().replace("{size}", s)
+                task = {"size": size_mb, "output": name,
+                        "pattern": pattern_var.get() or "A",
+                        "format": format_var.get(), "algo": algo_var.get()}
+                if input_path_var.get().strip():
+                    task["source"] = input_path_var.get().strip()
                 tasks.append(task)
-            if not tasks:
-                log_batch_msg("No tasks defined.")
+        for idx, task in enumerate(tasks):
+            if not task.get("output"):
+                task["output"] = output_pattern_var.get().replace(
+                    "{size}", str(task.get("size", idx + 1)))
+        return tasks
+
+    def _start():
+        try:
+            tasks = _build_tasks()
+        except (ValueError, json.JSONDecodeError) as e:
+            messagebox.showerror("Batch", str(e))
+            return
+
+        password = password_var.get() or None
+        if password:
+            bad = [t for t in tasks if t.get("algo", algo_var.get()) != "deflate"]
+            if bad:
+                messagebox.showerror("Batch", "Encryption is only supported for "
+                                              "ZIP (algo=deflate).")
                 return
-            log_batch_msg(f"Total tasks: {len(tasks)}")
+            for t in tasks:
+                t["password"] = password
 
-            def batch_progress(current: int, total: int, msg: str):
-                batch_progress_bar["value"] = ((current + 1) / total) * 100
-                root.update_idletasks()
-                log_batch_msg(f"[{current+1}/{total}] {msg}")
-
-            results = generate_batch(tasks, progress_callback=batch_progress)
-            log_batch_msg("\n=== Summary ===")
+        def work():
+            _set_busy(True)
+            log_to_later(f"▶ Batch started – {len(tasks)} task(s)")
+            results = []
+            try:
+                def progress(cur, total, msg):
+                    post(root, lambda: widgets["progress"].configure(
+                        maximum=total, value=cur + 1))
+                    log_to_later(f"   [{cur + 1}/{total}] {msg}")
+                results = generate_batch(tasks, progress_callback=progress)
+            except Exception as e:
+                log_to_later(f"✖ Error: {e}")
+                post(root, lambda: messagebox.showerror("Batch error", str(e)))
+                return
+            finally:
+                _set_busy(False)
+                post(root, lambda: widgets["progress"].configure(value=0))
+            log_to_later("── Summary ──")
             for r in results:
-                msg = (
-                    f"{os.path.basename(r['output'])} ({r['format'].upper()}, {r['algo'].upper()}): "
-                    f"{format_size(r['extracted_bytes'])} → {format_size(r['compressed_bytes'])} "
-                    f"(ratio {r['ratio']:.2f}x)"
-                )
-                if "time" in r:
-                    msg += f" | Time: {format_time(r['time'])}"
-                log_batch_msg(msg)
-        except Exception as e:
-            log_batch_msg(f"Error: {e}")
-            messagebox.showerror("Batch Error", str(e))
-        finally:
-            batch_btn.config(state="normal")
-            batch_progress_bar["value"] = 0
+                log_to_later(f"   {os.path.basename(r['output'])}: "
+                             f"{format_size(r['extracted_bytes'])} → "
+                             f"{format_size(r['compressed_bytes'])} "
+                             f"(ratio {r['ratio']:.2f}×, "
+                             f"{format_time(r.get('time', 0))})")
 
-    batch_btn = ttk.Button(
-        tab,
-        text="Generate Batch",
-        command=lambda: threading.Thread(target=generate_batch_thread, daemon=True).start()
-    )
-    batch_btn.grid(row=br, column=0, columnspan=2, pady=10)
+        threading.Thread(target=work, daemon=True).start()
 
-    tab.grid_columnconfigure(1, weight=1)
-    tab.grid_rowconfigure(br-2, weight=1)
+    def _set_busy(busy):
+        post(root, lambda: widgets["run_btn"].configure(
+            state="disabled" if busy else "normal"))
 
+    def log_to_later(msg):
+        post(root, lambda: log_to(widgets["log"], msg))
+
+    # ------------------------------------------------------------------ layout
+    def _card(title):
+        card = ttk.Labelframe(tab, text=title, style="Card.TLabelframe")
+        card.pack(fill="x", padx=2, pady=(0, 8))
+        card.columnconfigure(1, weight=1)
+        return card
+
+    src = _card("Tasks")
+    mode_row = ttk.Frame(src, style="Card.TFrame")
+    mode_row.grid(row=0, column=0, columnspan=3, sticky="w", padx=8, pady=(8, 2))
+    ttk.Radiobutton(mode_row, text="Size series", variable=mode_var,
+                    value="series", style="Card.TRadiobutton",
+                    command=_sync_mode).pack(side="left", padx=(0, 16))
+    ttk.Radiobutton(mode_row, text="JSON config file", variable=mode_var,
+                    value="config", style="Card.TRadiobutton",
+                    command=_sync_mode).pack(side="left")
+
+    ttk.Label(src, text="Sizes", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=8, pady=4)
+    widgets["series_entry"] = ttk.Entry(src, textvariable=series_var)
+    widgets["series_entry"].grid(row=1, column=1, columnspan=2,
+                                 sticky="ew", padx=4, pady=4)
+
+    ttk.Label(src, text="Config", style="Card.TLabel").grid(
+        row=2, column=0, sticky="w", padx=8, pady=4)
+    widgets["config_entry"] = ttk.Entry(src, textvariable=config_path_var)
+    widgets["config_entry"].grid(row=2, column=1, sticky="ew", padx=4, pady=4)
+    widgets["config_btn"] = ttk.Button(src, text="Browse…", command=_browse_config)
+    widgets["config_btn"].grid(row=2, column=2, padx=8, pady=4)
+
+    ttk.Label(src, text="Output pattern", style="Card.TLabel").grid(
+        row=3, column=0, sticky="w", padx=8, pady=4)
+    ttk.Entry(src, textvariable=output_pattern_var).grid(
+        row=3, column=1, columnspan=2, sticky="ew", padx=4, pady=4)
+
+    ttk.Label(src, text="Input (optional)", style="Card.TLabel").grid(
+        row=4, column=0, sticky="w", padx=8, pady=4)
+    input_entry = ttk.Entry(src, textvariable=input_path_var)
+    input_entry.grid(row=4, column=1, sticky="ew", padx=4, pady=4)
+    if has_dnd and dnd_files:
+        input_entry.drop_target_register(dnd_files)
+        input_entry.dnd_bind("<<Drop>>", lambda e: handle_drop(e, input_path_var))
+    ttk.Button(src, text="Browse…", command=_browse_input).grid(
+        row=4, column=2, padx=8, pady=4)
+
+    opts = _card("Options")
+    ttk.Label(opts, text="Format", style="Card.TLabel").grid(
+        row=0, column=0, sticky="w", padx=8, pady=4)
+    ttk.Combobox(opts, textvariable=format_var, state="readonly",
+                 values=["zip", "pptx", "docx", "xlsx"], width=8).grid(
+        row=0, column=1, sticky="w", padx=4, pady=4)
+    ttk.Label(opts, text="Algorithm", style="Card.TLabel").grid(
+        row=0, column=1, sticky="e", padx=(0, 8), pady=4)
+    ttk.Combobox(opts, textvariable=algo_var, state="readonly",
+                 values=ALGOS, width=8).grid(row=0, column=2,
+                                             sticky="w", padx=4, pady=4)
+    ttk.Label(opts, text="Password", style="Card.TLabel").grid(
+        row=1, column=0, sticky="w", padx=8, pady=(4, 8))
+    ttk.Entry(opts, textvariable=password_var, show="*", width=24).grid(
+        row=1, column=1, columnspan=2, sticky="w", padx=4, pady=(4, 8))
+
+    action = ttk.Frame(tab)
+    action.pack(fill="x", pady=(2, 6))
+    widgets["run_btn"] = ttk.Button(action, text="Run batch",
+                                    style="Accent.TButton", command=_start)
+    widgets["run_btn"].pack(side="left")
+    widgets["progress"] = ttk.Progressbar(action, mode="determinate")
+    widgets["progress"].pack(side="left", padx=12, fill="x", expand=True)
+
+    widgets["log"] = tk.Text(tab, height=8, state="disabled", wrap="word")
+    widgets["log"].pack(fill="both", expand=True, pady=(0, 2))
+
+    _sync_mode()
     return tab

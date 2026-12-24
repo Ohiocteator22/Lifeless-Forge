@@ -1,5 +1,6 @@
 # forge/core/algorithms/zstd.py
 import os
+import shutil
 import tempfile
 import tarfile
 import logging

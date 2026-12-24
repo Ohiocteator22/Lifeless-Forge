@@ -15,7 +15,7 @@ from forge.exceptions import ConfigurationError, ExtractionError
 logger = logging.getLogger(__name__)
 
 try:
-    import zstandard as zstd
+    import zstandard as zstd_lib
     HAS_ZSTD = True
 except ImportError:
     HAS_ZSTD = False
@@ -56,7 +56,7 @@ def extract_archive(archive: str, password: str = None, output_dir: str = None) 
             temp_tar = tmp.name
         try:
             with open(archive, "rb") as fin, open(temp_tar, "wb") as fout:
-                decompressor = zstd.ZstdDecompressor()
+                decompressor = zstd_lib.ZstdDecompressor()
                 dobj = decompressor.decompressobj()
                 while True:
                     chunk = fin.read(1024 * 1024)   # 1 MiB

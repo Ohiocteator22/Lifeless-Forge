@@ -103,16 +103,24 @@ def cli_generate(args: argparse.Namespace) -> None:
                 print("Note: Used legacy ZipCrypto (Windows native).")
             else:
                 print("Note: Used AES-256 encryption.")
-    except ForgeError as e:
+    except (ForgeError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
 
 def cli_batch(args: argparse.Namespace) -> None:
     """Handle 'forge batch'."""
-    args.format = normalize_format(args.format)
-    args.algo = normalize_algorithm(args.algo)
-    validate_batch_args(args)
+    try:
+        args.format = normalize_format(args.format)
+        args.algo = normalize_algorithm(args.algo)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        validate_batch_args(args)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
     tasks: List[Dict[str, Any]] = []
 
@@ -127,8 +135,6 @@ def cli_batch(args: argparse.Namespace) -> None:
     elif args.series:
         sizes = [s.strip() for s in args.series.split(',') if s.strip()]
         base_output = args.output_pattern or "batch_{size}.zip"
-        fmt = args.format or "zip"
-        algo = args.algo or "deflate"
         for s in sizes:
             try:
                 size_mb = parse_size_string(s)
@@ -143,8 +149,8 @@ def cli_batch(args: argparse.Namespace) -> None:
                 "compression": not args.store,
                 "password": args.password,
                 "legacy": args.legacy,
-                "format": fmt,
-                "algo": algo,
+                "format": args.format,
+                "algo": args.algo,
             }
             if args.input:
                 task["source"] = args.input
@@ -157,6 +163,14 @@ def cli_batch(args: argparse.Namespace) -> None:
         print("No tasks defined.", file=sys.stderr)
         sys.exit(1)
 
+    # Give JSON-config tasks without an explicit output a name derived from
+    # the --output-pattern (falling back to generate_batch's default scheme).
+    for idx, task in enumerate(tasks):
+        if not task.get("output"):
+            size_str = str(task.get("size", idx + 1))
+            task["output"] = (args.output_pattern or "batch_{size}.zip") \
+                .replace("{size}", size_str).replace("{size_mb}", str(task.get("size", "")))
+
     print(f"Batch: {len(tasks)} tasks")
 
     def batch_progress(current: int, total: int, msg: str) -> None:
@@ -164,45 +178,11 @@ def cli_batch(args: argparse.Namespace) -> None:
         if current == total - 1:
             print()
 
-    results = []
-    for idx, task in enumerate(tasks):
-        batch_progress(idx, len(tasks), f"Task {idx+1}")
-        params = {
-            "output": f"batch_{idx+1}.zip",
-            "size": 60,
-            "pattern": "A",
-            "compression": True,
-            "password": None,
-            "legacy": False,
-            "format": "zip",
-            "algo": "deflate",
-            "source": None,
-        }
-        params.update(task)
-        if isinstance(params["size"], str):
-            try:
-                params["size"] = parse_size_string(params["size"])
-            except ValueError as e:
-                print(f"Error parsing size in task {idx+1}: {e}", file=sys.stderr)
-                sys.exit(1)
-
-        try:
-            opts = CompressionOptions(
-                output=params["output"],
-                extracted_mb=params["size"],
-                pattern=params["pattern"],
-                compression=params["compression"],
-                password=params["password"],
-                legacy_crypto=params["legacy"],
-                fmt=params.get("format", "zip"),
-                algo=params.get("algo", "deflate"),
-                source=params.get("source"),
-            )
-            stats = generate_zip(opts)
-            results.append(stats)
-        except ForgeError as e:
-            print(f"\nError in task {idx+1}: {e}", file=sys.stderr)
-            sys.exit(1)
+    try:
+        results = generate_batch(tasks, progress_callback=batch_progress)
+    except (ForgeError, ValueError, FileNotFoundError) as e:
+        print(f"\nError: {e}", file=sys.stderr)
+        sys.exit(1)
 
     print("\n=== Batch Summary ===")
     for r in results:
@@ -220,7 +200,7 @@ def cli_extract(args: argparse.Namespace) -> None:
         print(f"Extracted to: {out_dir}")
         print("-" * 40)
         print(f"Time taken: {format_time(elapsed)}")
-    except ForgeError as e:
+    except (ForgeError, FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
@@ -249,17 +229,27 @@ def cli_compress(args: argparse.Namespace) -> None:
             )
             stats = generate_zip(opts)
             print_stats(stats)
-        except ForgeError as e:
+        except (ForgeError, ValueError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         return
 
     with tempfile.TemporaryDirectory() as tmpdir:
+        used_names = set()
         for src in sources:
             if not os.path.exists(src):
                 print(f"Warning: {src} not found, skipping.", file=sys.stderr)
                 continue
-            dest = os.path.join(tmpdir, os.path.basename(src))
+            # Stage under the original basename, disambiguating duplicates
+            # (e.g. a/x.txt and b/x.txt) so nothing is silently overwritten.
+            base = os.path.basename(src.rstrip(os.sep)) or src
+            dest = os.path.join(tmpdir, base)
+            stem, ext = os.path.splitext(dest)
+            n = 1
+            while dest in used_names:
+                n += 1
+                dest = f"{stem}_{n}{ext}"
+            used_names.add(dest)
             if os.path.isdir(src):
                 shutil.copytree(src, dest)
             else:
@@ -278,7 +268,7 @@ def cli_compress(args: argparse.Namespace) -> None:
             )
             stats = generate_zip(opts)
             print_stats(stats)
-        except ForgeError as e:
+        except (ForgeError, ValueError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
@@ -374,7 +364,7 @@ def setup_cli_parser() -> argparse.ArgumentParser:
     comp.add_argument("-i", "--input", nargs="+", required=True,
                       help="Input files/folders (can specify multiple)")
     comp.add_argument("-o", "--output", required=True,
-                      help="Output archive filename (extension determines format)")
+                      help="Output archive filename (algorithm may adjust the extension)")
     comp.add_argument("--algo", choices=["deflate", "lzma", "zstd", "lz4", "brotli"], default="deflate",
                       help="Compression algorithm")
     comp.add_argument("--store", action="store_true",
